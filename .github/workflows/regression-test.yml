@@ -155,6 +155,8 @@ jobs:
           LLM_JUDGE_MODEL: ${{ vars.LLM_JUDGE_MODEL }}
           LLM_JUDGE_API_KEY: ${{ secrets.LLM_JUDGE_API_KEY }}
           LLM_JUDGE_MAX_FAILED_SHARE: ${{ vars.LLM_JUDGE_MAX_FAILED_SHARE }}
+          # The previous judge (OpenAI batch API); blank or unset means off.
+          LEGACY_LLM_JUDGE_ENABLED: ${{ vars.LEGACY_LLM_JUDGE_ENABLED }}
         timeout-minutes: 690
         run: |
           poetry run python evaluate_dataset.py --round-number=${{ matrix.round_number }}
@@ -182,7 +184,12 @@ jobs:
           GOOGLE_DRIVE_SHARED_DRIVE_ID: ${{ vars.GOOGLE_DRIVE_SHARED_DRIVE_ID }}
         run: |
           poetry run python upload_to_gdrive.py "data/dataset/rated-*" --target-path=ratings --drive-id="${GOOGLE_DRIVE_SHARED_DRIVE_ID}"
-          poetry run python upload_to_gdrive.py "data/batch/*" --target-path=batch --drive-id="${GOOGLE_DRIVE_SHARED_DRIVE_ID}"
+          # Only the previous judge writes batch files; it is off by default.
+          if compgen -G "data/batch/*" > /dev/null; then
+            poetry run python upload_to_gdrive.py "data/batch/*" --target-path=batch --drive-id="${GOOGLE_DRIVE_SHARED_DRIVE_ID}"
+          else
+            echo "No batch files to upload"
+          fi
 
       - name: Evaluation Summary
         env:
