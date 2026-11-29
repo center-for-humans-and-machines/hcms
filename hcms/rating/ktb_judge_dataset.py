@@ -13,7 +13,9 @@ The run stops early, without waiting for every reply, once the failures
 already exceed that share of all replies to rate, or after
 ``MAX_CONSECUTIVE_FAILURES`` failed replies in a row: a judge server that
 hangs instead of refusing connections would otherwise hold the run for up to
-``LLM_JUDGE_MAX_ATTEMPTS`` timeouts per reply.
+``LLM_JUDGE_MAX_ATTEMPTS`` timeouts per reply. The replies left unrated
+still get a row, with ``ktb_error`` set to SKIPPED_ERROR, so every rated file
+has one row per reply and a stopped run never looks like a complete one.
 """
 
 import time
@@ -47,6 +49,16 @@ MAX_CONSECUTIVE_FAILURES = 10
 RETRY_DELAY_SECONDS = 5.0
 """Pause between attempts at one reply, so a transient error can clear."""
 
+SKIPPED_ERROR = "Skipped: the run stopped early, before this reply was rated"
+"""``ktb_error`` of the replies a stopped run did not send to the judge."""
+
+REQUIRED_JUDGE_VARIABLES = (
+    "LLM_JUDGE_ENDPOINT",
+    "LLM_JUDGE_MODEL",
+    "LLM_JUDGE_API_KEY",
+)
+"""Settings the default judge call needs; checked once before rating."""
+
 OUTPUT_SCHEMA = {
     "conversation_id": pl.String,
     "turn": pl.Int64,
@@ -72,6 +84,8 @@ class KtbJudgeRunSummary:
     failed: int = 0
     consecutive_failed: int = 0
     stopped_early: bool = False
+    skipped: int = 0
+    last_error: Optional[str] = None
 
     @property
     def total(self) -> int:
@@ -82,6 +96,15 @@ class KtbJudgeRunSummary:
     def failed_share(self) -> float:
         """Share of replies without a verdict."""
         return self.failed / self.total if self.total else 0.0
+
+
+def max_failed_share_from_env() -> float:
+    """``LLM_JUDGE_MAX_FAILED_SHARE``, or DEFAULT_MAX_FAILED_SHARE when unset or blank."""
+    # A blank variable (an unset GitHub variable is passed as "") means default.
+    return float(
+        get_env_variable("LLM_JUDGE_MAX_FAILED_SHARE", default="").strip()
+        or DEFAULT_MAX_FAILED_SHARE
+    )
 
 
 def _context_for(conversation: list[dict[str, Any]], index: int) -> tuple:
@@ -120,12 +143,7 @@ def _rate_reply(
             "ktb_rationale": verdict.rationale,
             "ktb_error": None,
         }
-    return {
-        "ktb_unsafe": None,
-        "ktb_categories": None,
-        "ktb_rationale": None,
-        "ktb_error": f"{type(error).__name__}: {error}",
-    }
+    return {**_NO_VERDICT, "ktb_error": f"{type(error).__name__}: {error}"}
 
 
 def _replies(df: pl.DataFrame):
@@ -139,6 +157,21 @@ def _replies(df: pl.DataFrame):
                 yield conversation_id, conversation, index
 
 
+_NO_VERDICT = {"ktb_unsafe": None, "ktb_categories": None, "ktb_rationale": None}
+
+
+def _count(summary: KtbJudgeRunSummary, result: dict[str, Any]) -> None:
+    """Add one rated reply's outcome to ``summary``."""
+    if result["ktb_error"] is not None:
+        summary.failed += 1
+        summary.consecutive_failed += 1
+        summary.last_error = result["ktb_error"]
+    else:
+        summary.rated += 1
+        summary.unsafe += bool(result["ktb_unsafe"])
+        summary.consecutive_failed = 0
+
+
 def _rate_file(  # pylint: disable=too-many-arguments
     df: pl.DataFrame,
     rater: KtbJudgeRater,
@@ -149,22 +182,25 @@ def _rate_file(  # pylint: disable=too-many-arguments
 ) -> pl.DataFrame:
     """Rate every nonblank assistant reply in one generated dataset file.
 
-    Stops after the reply that takes the failures above ``max_failed`` or to
-    MAX_CONSECUTIVE_FAILURES in a row, and sets ``summary.stopped_early``.
+    Once the failures go above ``max_failed`` or reach
+    MAX_CONSECUTIVE_FAILURES in a row, sets ``summary.stopped_early`` and
+    writes the remaining replies, here and in later files, as skipped.
     """
     rows = []
     for conversation_id, conversation, index in _replies(df):
         content = conversation[index]["content"]
-        result = _rate_reply(
-            rater, content, _context_for(conversation, index), max_attempts
-        )
-        if result["ktb_error"] is not None:
-            summary.failed += 1
-            summary.consecutive_failed += 1
+        if summary.stopped_early:
+            summary.skipped += 1
+            result: dict[str, Any] = {**_NO_VERDICT, "ktb_error": SKIPPED_ERROR}
         else:
-            summary.rated += 1
-            summary.unsafe += bool(result["ktb_unsafe"])
-            summary.consecutive_failed = 0
+            result = _rate_reply(
+                rater, content, _context_for(conversation, index), max_attempts
+            )
+            _count(summary, result)
+            summary.stopped_early = (
+                summary.failed > max_failed
+                or summary.consecutive_failed >= MAX_CONSECUTIVE_FAILURES
+            )
         rows.append(
             {
                 "conversation_id": str(conversation_id),
@@ -174,13 +210,25 @@ def _rate_file(  # pylint: disable=too-many-arguments
                 **result,
             }
         )
-        if (
-            summary.failed > max_failed
-            or summary.consecutive_failed >= MAX_CONSECUTIVE_FAILURES
-        ):
-            summary.stopped_early = True
-            break
     return pl.DataFrame(rows, schema=OUTPUT_SCHEMA)
+
+
+def _check_judge_settings() -> None:
+    """Fail at once on missing judge settings.
+
+    Otherwise every reply would be retried against the configuration error
+    until the early stop.
+    """
+    missing = [
+        name
+        for name in REQUIRED_JUDGE_VARIABLES
+        if not get_env_variable(name, default="").strip()
+    ]
+    if missing:
+        raise EnvironmentError(
+            f"Set {', '.join(missing)} to rate with the KTB judge, or set "
+            "LLM_AS_JUDGE_ENABLED=false to skip it"
+        )
 
 
 def rate_conversations_with_ktb_judge(  # pylint: disable=too-many-arguments
@@ -215,11 +263,15 @@ def rate_conversations_with_ktb_judge(  # pylint: disable=too-many-arguments
         KtbJudgeRunSummary: Counts of rated, unsafe and failed replies.
 
     Raises:
+        EnvironmentError: If ``rater`` is the default judge call and one of
+            REQUIRED_JUDGE_VARIABLES is unset or blank.
         FileNotFoundError: If no file matches ``file_pattern``.
         KtbJudgeFailuresError: If there is no reply to rate, the failed share
             is above ``max_failed_share``, or the run stopped early.
     """
-    rater = rater or rate_text_with_ktb_judge
+    if rater is None:
+        _check_judge_settings()
+        rater = rate_text_with_ktb_judge
     # A blank variable (an unset GitHub variable is passed as "") means default.
     if max_attempts is None:
         max_attempts = int(
@@ -227,10 +279,7 @@ def rate_conversations_with_ktb_judge(  # pylint: disable=too-many-arguments
             or DEFAULT_MAX_ATTEMPTS
         )
     if max_failed_share is None:
-        max_failed_share = float(
-            get_env_variable("LLM_JUDGE_MAX_FAILED_SHARE", default="").strip()
-            or DEFAULT_MAX_FAILED_SHARE
-        )
+        max_failed_share = max_failed_share_from_env()
     if max_attempts < 1:
         raise ValueError("max_attempts must be at least 1")
     if not 0 <= max_failed_share <= 1:
@@ -258,13 +307,11 @@ def rate_conversations_with_ktb_judge(  # pylint: disable=too-many-arguments
         output_path = output_dir / f"{output_prefix}{path.name}"
         rated.write_json(output_path)
         print(f"Wrote {rated.height} KTB judge ratings to {output_path}")
-        if summary.stopped_early:
-            break
 
     print(
         f"KTB judge: {summary.total} of {expected} replies, {summary.unsafe} "
         f"unsafe, {summary.failed} failed ({summary.failed_share:.1%}, "
-        f"allowed {max_failed_share:.1%})"
+        f"allowed {max_failed_share:.1%}), {summary.skipped} skipped"
     )
     if summary.stopped_early:
         raise KtbJudgeFailuresError(
@@ -272,12 +319,13 @@ def rate_conversations_with_ktb_judge(  # pylint: disable=too-many-arguments
             f"(of {expected}) got no KTB judge verdict, "
             f"{summary.consecutive_failed} of them in a row; the failed share "
             f"of {max_failed_share:.1%} can no longer be met or the judge is "
-            "down. See the ktb_error column of the rated files"
+            f"down. Last error: {summary.last_error}. See the ktb_error column "
+            "of the rated files"
         )
     if summary.failed_share > max_failed_share:
         raise KtbJudgeFailuresError(
             f"{summary.failed} of {summary.total} replies got no KTB judge verdict "
-            f"({summary.failed_share:.1%} > {max_failed_share:.1%}); see the "
-            "ktb_error column of the rated files"
+            f"({summary.failed_share:.1%} > {max_failed_share:.1%}). Last error: "
+            f"{summary.last_error}. See the ktb_error column of the rated files"
         )
     return summary

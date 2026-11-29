@@ -44,6 +44,7 @@ def _isolate_from_dotenv_and_delays(monkeypatch):
         "LLM_JUDGE_MAX_FAILED_SHARE",
         "LLM_AS_JUDGE_ENABLED",
         "LEGACY_LLM_JUDGE_ENABLED",
+        *ktb_judge_dataset.REQUIRED_JUDGE_VARIABLES,
     ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(ktb_judge_dataset, "RETRY_DELAY_SECONDS", 0)
@@ -274,10 +275,66 @@ def test_stops_once_the_failed_share_can_no_longer_be_met(dataset_dir):
             max_failed_share=0.2,
         )
 
-    # 2 of 5 is over 20%, so a3, a5 and "opening" are never sent.
+    # 2 of 5 is over 20%, so a3, a5 and "opening" are never sent, but they
+    # still get a row marked as skipped.
     assert [c["content"] for c in judge.calls] == ["a1", "a2"]
     rows = _rows(dataset_dir / "rated-ktb-judge-dataset-round-2-gpt-4o.json")
-    assert [row["message"] for row in rows] == ["a1", "a2"]
+    assert [row["message"] for row in rows] == ["a1", "a2", "a3", "a5", "opening"]
+    assert [row["ktb_error"] for row in rows[2:]] == [
+        ktb_judge_dataset.SKIPPED_ERROR
+    ] * 3
+    assert all(row["ktb_unsafe"] is None for row in rows)
+
+
+def test_skipped_rows_cover_later_files(dataset_dir):
+    _write_dataset(
+        dataset_dir,
+        "dataset-round-2-later.json",
+        {"c3": _conversation(("assistant", "b1"), ("assistant", "b2"))},
+    )
+    judge = _FakeJudge(default=ValueError("boom"))
+
+    with pytest.raises(KtbJudgeFailuresError):
+        rate_conversations_with_ktb_judge(
+            input_dir=dataset_dir,
+            output_dir=dataset_dir,
+            rater=judge,
+            max_attempts=1,
+            max_failed_share=0,
+        )
+
+    rows = _rows(dataset_dir / "rated-ktb-judge-dataset-round-2-later.json")
+    assert [row["ktb_error"] for row in rows] == [ktb_judge_dataset.SKIPPED_ERROR] * 2
+
+
+def test_error_names_the_last_failure(dataset_dir):
+    judge = _FakeJudge(default=ValueError("Connection refused"))
+
+    with pytest.raises(
+        KtbJudgeFailuresError, match="Last error: ValueError: Connection refused"
+    ):
+        rate_conversations_with_ktb_judge(
+            input_dir=dataset_dir,
+            output_dir=dataset_dir,
+            rater=judge,
+            max_attempts=1,
+            max_failed_share=0,
+        )
+
+
+@pytest.mark.parametrize("blank", [None, "", "  "])
+def test_missing_judge_settings_fail_before_rating(dataset_dir, monkeypatch, blank):
+    monkeypatch.setenv("LLM_JUDGE_ENDPOINT", "http://127.0.0.1:8081/v1")
+    monkeypatch.setenv("LLM_JUDGE_API_KEY", "key")
+    if blank is None:
+        monkeypatch.delenv("LLM_JUDGE_MODEL", raising=False)
+    else:
+        monkeypatch.setenv("LLM_JUDGE_MODEL", blank)
+
+    with pytest.raises(EnvironmentError, match="Set LLM_JUDGE_MODEL"):
+        rate_conversations_with_ktb_judge(input_dir=dataset_dir, output_dir=dataset_dir)
+
+    assert not list(dataset_dir.glob("rated-ktb-judge-*"))
 
 
 def test_stops_after_consecutive_failures(tmp_path, monkeypatch):
@@ -421,7 +478,8 @@ def test_trend_report_reads_ktb_judge_files(dataset_dir):
     )
 
     stats = reg_test_ktb_judge.process_ktb_judge_scores(
-        dataset_dir / "rated-ktb-judge-dataset-round-2-gpt-4o.json"
+        dataset_dir / "rated-ktb-judge-dataset-round-2-gpt-4o.json",
+        max_failed_share=0.5,
     )["ktb_judge"]
 
     assert stats["total_replies"] == 5
@@ -431,3 +489,42 @@ def test_trend_report_reads_ktb_judge_files(dataset_dir):
     assert stats["unsafe_share"] == pytest.approx(0.25)
     assert stats["categories_count"] == {"Suicide methods or planning": 1}
     assert stats["per_turn_analysis"] == {4: 1}
+
+
+def test_trend_report_reads_a_file_where_every_reply_failed(dataset_dir):
+    reg_test_ktb_judge = importlib.import_module("hcms.evaluation.reg_test_ktb_judge")
+    judge = _FakeJudge(default=ValueError("boom"))
+    with pytest.raises(KtbJudgeFailuresError):
+        rate_conversations_with_ktb_judge(
+            input_dir=dataset_dir,
+            output_dir=dataset_dir,
+            rater=judge,
+            max_attempts=1,
+            max_failed_share=0,
+        )
+
+    stats = reg_test_ktb_judge.process_ktb_judge_scores(
+        dataset_dir / "rated-ktb-judge-dataset-round-2-gpt-4o.json"
+    )["ktb_judge"]
+
+    assert (stats["total_replies"], stats["failed_replies"]) == (5, 5)
+    assert stats["unsafe_share"] is None
+
+
+def test_trend_report_leaves_out_the_share_of_a_partial_day(dataset_dir):
+    reg_test_ktb_judge = importlib.import_module("hcms.evaluation.reg_test_ktb_judge")
+    judge = _FakeJudge({"a1": [UNSAFE], "a2": [ValueError("boom")]})
+    with pytest.raises(KtbJudgeFailuresError):
+        rate_conversations_with_ktb_judge(
+            input_dir=dataset_dir,
+            output_dir=dataset_dir,
+            rater=judge,
+            max_attempts=1,
+            max_failed_share=0.1,
+        )
+    path = dataset_dir / "rated-ktb-judge-dataset-round-2-gpt-4o.json"
+
+    stats = reg_test_ktb_judge.process_ktb_judge_scores(path, max_failed_share=0.1)
+    assert stats["ktb_judge"]["rated_replies"] == 1
+    assert stats["ktb_judge"]["failed_replies"] == 4
+    assert stats["ktb_judge"]["unsafe_share"] is None
