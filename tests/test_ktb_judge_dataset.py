@@ -382,6 +382,40 @@ def test_failures_at_the_end_within_the_share_pass(tmp_path, monkeypatch):
     assert (summary.failed, summary.skipped, summary.stopped_early) == (3, 0, False)
 
 
+def test_rated_file_is_written_while_rating(tmp_path, monkeypatch):
+    monkeypatch.setattr(ktb_judge_dataset, "CHECKPOINT_EVERY", 2)
+    replies = [f"r{i}" for i in range(5)]
+    _write_dataset(
+        tmp_path,
+        "dataset-round-2-many.json",
+        {"c1": _conversation(*[("assistant", reply) for reply in replies])},
+    )
+    output = tmp_path / "rated-ktb-judge-dataset-round-2-many.json"
+    seen: list[list] = []
+
+    class _KilledJudge(_FakeJudge):
+        """Stands in for a step timeout: the run dies while rating r3."""
+
+        def __call__(self, content, role="user", context_messages=()):
+            if content == "r3":
+                seen.append(_rows(output))
+                raise KeyboardInterrupt
+            return super().__call__(content, role, context_messages)
+
+    with pytest.raises(KeyboardInterrupt):
+        rate_conversations_with_ktb_judge(
+            input_dir=tmp_path, output_dir=tmp_path, rater=_KilledJudge()
+        )
+
+    rows = _rows(output)
+    assert [row["message"] for row in rows] == replies
+    assert [row["ktb_error"] for row in rows] == [None, None] + [
+        ktb_judge_dataset.SKIPPED_ERROR
+    ] * 3
+    assert rows[0]["ktb_unsafe"] is False
+    assert seen == [rows]
+
+
 def test_waits_between_attempts(dataset_dir, monkeypatch):
     monkeypatch.setattr(ktb_judge_dataset, "RETRY_DELAY_SECONDS", 7)
     sleeps: list[float] = []

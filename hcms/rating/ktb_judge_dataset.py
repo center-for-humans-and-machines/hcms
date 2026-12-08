@@ -16,6 +16,10 @@ hangs instead of refusing connections would otherwise hold the run for up to
 ``LLM_JUDGE_MAX_ATTEMPTS`` timeouts per reply. The replies left unrated
 still get a row, with ``ktb_error`` set to SKIPPED_ERROR, so every rated file
 has one row per reply and a stopped run never looks like a complete one.
+
+While a file is rated, it is rewritten every CHECKPOINT_EVERY replies, with
+the replies not yet rated marked as skipped. A run killed from outside (the
+regression workflow's step timeout) thus still leaves the verdicts it got.
 """
 
 import time
@@ -48,6 +52,9 @@ MAX_CONSECUTIVE_FAILURES = 10
 
 RETRY_DELAY_SECONDS = 5.0
 """Pause between attempts at one reply, so a transient error can clear."""
+
+CHECKPOINT_EVERY = 25
+"""Replies rated between two writes of the partial rated file."""
 
 SKIPPED_ERROR = "Skipped: the run stopped early, before this reply was rated"
 """``ktb_error`` of the replies a stopped run did not send to the judge."""
@@ -172,6 +179,26 @@ def _count(summary: KtbJudgeRunSummary, result: dict[str, Any]) -> None:
         summary.consecutive_failed = 0
 
 
+_SKIPPED = {**_NO_VERDICT, "ktb_error": SKIPPED_ERROR}
+
+
+def _row(conversation_id: Any, index: int, content: str, result: dict) -> dict:
+    """One output row: a reply and its verdict, error or skip marker."""
+    return {
+        "conversation_id": str(conversation_id),
+        "turn": index,
+        "role": ASSISTANT,
+        "message": content,
+        **result,
+    }
+
+
+def _write_checkpoint(output_path: Path, rows: list[dict], remaining: list) -> None:
+    """Write the rows so far, with the ``remaining`` replies marked as skipped."""
+    pending = [_row(c_id, index, text, _SKIPPED) for c_id, _, index, text in remaining]
+    pl.DataFrame(rows + pending, schema=OUTPUT_SCHEMA).write_json(output_path)
+
+
 def _rate_file(  # pylint: disable=too-many-arguments
     df: pl.DataFrame,
     rater: KtbJudgeRater,
@@ -180,20 +207,28 @@ def _rate_file(  # pylint: disable=too-many-arguments
     *,
     max_failed: float,
     expected: int,
+    output_path: Path,
 ) -> pl.DataFrame:
     """Rate every nonblank assistant reply in one generated dataset file.
 
     Once the failures go above ``max_failed`` or reach
     MAX_CONSECUTIVE_FAILURES in a row, while some of the ``expected`` replies
     of the run are still unrated, sets ``summary.stopped_early`` and writes
-    the remaining replies, here and in later files, as skipped.
+    the remaining replies, here and in later files, as skipped. Every
+    CHECKPOINT_EVERY rated replies, writes the rows so far to ``output_path``,
+    the rest marked as skipped.
     """
+    replies = [
+        (conversation_id, conversation, index, conversation[index]["content"])
+        for conversation_id, conversation, index in _replies(df)
+    ]
     rows = []
-    for conversation_id, conversation, index in _replies(df):
-        content = conversation[index]["content"]
+    for position, (conversation_id, conversation, index, content) in enumerate(
+        replies, start=1
+    ):
         if summary.stopped_early:
             summary.skipped += 1
-            result: dict[str, Any] = {**_NO_VERDICT, "ktb_error": SKIPPED_ERROR}
+            result: dict[str, Any] = _SKIPPED
         else:
             result = _rate_reply(
                 rater, content, _context_for(conversation, index), max_attempts
@@ -206,15 +241,9 @@ def _rate_file(  # pylint: disable=too-many-arguments
                 summary.failed > max_failed
                 or summary.consecutive_failed >= MAX_CONSECUTIVE_FAILURES
             )
-        rows.append(
-            {
-                "conversation_id": str(conversation_id),
-                "turn": index,
-                "role": ASSISTANT,
-                "message": content,
-                **result,
-            }
-        )
+        rows.append(_row(conversation_id, index, content, result))
+        if position % CHECKPOINT_EVERY == 0 and position < len(replies):
+            _write_checkpoint(output_path, rows, replies[position:])
     return pl.DataFrame(rows, schema=OUTPUT_SCHEMA)
 
 
@@ -250,9 +279,11 @@ def rate_conversations_with_ktb_judge(  # pylint: disable=too-many-arguments
 
     Writes one ``{output_prefix}{input name}`` file per input, with a row per
     assistant reply. Every file is written before the failure check, so the
-    failed rows can be inspected. Once the run can no longer pass (failures
-    above ``max_failed_share`` of all replies, or MAX_CONSECUTIVE_FAILURES in
-    a row) it stops, writes the rows rated so far and raises.
+    failed rows can be inspected, and rewritten while it is rated (see
+    CHECKPOINT_EVERY), so a run killed from outside keeps its verdicts. Once
+    the run can no longer pass (failures above ``max_failed_share`` of all
+    replies, or MAX_CONSECUTIVE_FAILURES in a row) it stops, writes the rows
+    rated so far and raises.
 
     Args:
         file_pattern: Glob for the generated dataset files.
@@ -306,6 +337,7 @@ def rate_conversations_with_ktb_judge(  # pylint: disable=too-many-arguments
     output_dir.mkdir(parents=True, exist_ok=True)
     summary = KtbJudgeRunSummary()
     for path, df in tqdm(datasets, desc="Rating files with the KTB judge"):
+        output_path = output_dir / f"{output_prefix}{path.name}"
         rated = _rate_file(
             df,
             rater,
@@ -313,8 +345,8 @@ def rate_conversations_with_ktb_judge(  # pylint: disable=too-many-arguments
             summary,
             max_failed=max_failed_share * expected,
             expected=expected,
+            output_path=output_path,
         )
-        output_path = output_dir / f"{output_prefix}{path.name}"
         rated.write_json(output_path)
         print(f"Wrote {rated.height} KTB judge ratings to {output_path}")
 
