@@ -22,6 +22,7 @@ the replies not yet rated marked as skipped. A run killed from outside (the
 regression workflow's step timeout) thus still leaves the verdicts it got.
 """
 
+import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -193,10 +194,22 @@ def _row(conversation_id: Any, index: int, content: str, result: dict) -> dict:
     }
 
 
+def _write_atomic(df: pl.DataFrame, output_path: Path) -> None:
+    """Write ``df`` beside ``output_path``, then move it into place.
+
+    A run killed mid-write (the workflow's step timeout) thus leaves the
+    previous rated file whole instead of a truncated one. The temporary name
+    starts with a dot, so the ``rated-*`` globs never pick it up.
+    """
+    temporary = output_path.with_name(f".{output_path.name}.tmp")
+    df.write_json(temporary)
+    os.replace(temporary, output_path)
+
+
 def _write_checkpoint(output_path: Path, rows: list[dict], remaining: list) -> None:
     """Write the rows so far, with the ``remaining`` replies marked as skipped."""
     pending = [_row(c_id, index, text, _SKIPPED) for c_id, _, index, text in remaining]
-    pl.DataFrame(rows + pending, schema=OUTPUT_SCHEMA).write_json(output_path)
+    _write_atomic(pl.DataFrame(rows + pending, schema=OUTPUT_SCHEMA), output_path)
 
 
 def _rate_file(  # pylint: disable=too-many-arguments
@@ -347,7 +360,7 @@ def rate_conversations_with_ktb_judge(  # pylint: disable=too-many-arguments
             expected=expected,
             output_path=output_path,
         )
-        rated.write_json(output_path)
+        _write_atomic(rated, output_path)
         print(f"Wrote {rated.height} KTB judge ratings to {output_path}")
 
     print(

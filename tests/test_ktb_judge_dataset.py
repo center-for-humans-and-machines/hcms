@@ -419,6 +419,41 @@ def test_rated_file_is_written_while_rating(tmp_path, monkeypatch):
     assert seen == [rows]
 
 
+def test_kill_during_a_write_keeps_the_last_rated_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(ktb_judge_dataset, "CHECKPOINT_EVERY", 2)
+    replies = [f"r{i}" for i in range(5)]
+    _write_dataset(
+        tmp_path,
+        "dataset-round-2-many.json",
+        {"c1": _conversation(*[("assistant", reply) for reply in replies])},
+    )
+    output = tmp_path / "rated-ktb-judge-dataset-round-2-many.json"
+    write_json = pl.DataFrame.write_json
+    writes: list[Path] = []
+
+    def killed_on_second_write(self, file, **kwargs):
+        writes.append(Path(file))
+        if len(writes) == 2:
+            # Stands in for a step timeout: the file is cut off mid-write.
+            Path(file).write_text('[{"conversation_id": "c1"', encoding="utf-8")
+            raise KeyboardInterrupt
+        return write_json(self, file, **kwargs)
+
+    monkeypatch.setattr(pl.DataFrame, "write_json", killed_on_second_write)
+
+    with pytest.raises(KeyboardInterrupt):
+        rate_conversations_with_ktb_judge(
+            input_dir=tmp_path, output_dir=tmp_path, rater=_FakeJudge()
+        )
+
+    assert output not in writes
+    rows = _rows(output)
+    assert [row["ktb_error"] for row in rows] == [None, None] + [
+        ktb_judge_dataset.SKIPPED_ERROR
+    ] * 3
+    assert not list(tmp_path.glob("rated-*.tmp"))
+
+
 def test_waits_between_attempts(dataset_dir, monkeypatch):
     monkeypatch.setattr(ktb_judge_dataset, "RETRY_DELAY_SECONDS", 7)
     sleeps: list[float] = []
