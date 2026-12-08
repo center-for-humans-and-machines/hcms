@@ -77,6 +77,14 @@ OUTPUT_SCHEMA = {
     "ktb_rationale": pl.String,
     "ktb_error": pl.String,
 }
+"""Columns of each reply's row; LIMIT_COLUMN is added to every rated file."""
+
+LIMIT_COLUMN = "ktb_max_failed_share"
+"""Column with the run's allowed failed share, the same in every row.
+
+The trend report reads it to tell a complete day from a partial one with the
+limit the run used, not the one set where the report is built.
+"""
 
 
 class KtbJudgeFailuresError(RuntimeError):
@@ -206,10 +214,19 @@ def _write_atomic(df: pl.DataFrame, output_path: Path) -> None:
     os.replace(temporary, output_path)
 
 
-def _write_checkpoint(output_path: Path, rows: list[dict], remaining: list) -> None:
+def _frame(rows: list[dict], max_failed_share: float) -> pl.DataFrame:
+    """The rated rows, each with the run's allowed failed share (LIMIT_COLUMN)."""
+    return pl.DataFrame(rows, schema=OUTPUT_SCHEMA).with_columns(
+        pl.lit(max_failed_share, dtype=pl.Float64).alias(LIMIT_COLUMN)
+    )
+
+
+def _write_checkpoint(
+    output_path: Path, rows: list[dict], remaining: list, max_failed_share: float
+) -> None:
     """Write the rows so far, with the ``remaining`` replies marked as skipped."""
     pending = [_row(c_id, index, text, _SKIPPED) for c_id, _, index, text in remaining]
-    _write_atomic(pl.DataFrame(rows + pending, schema=OUTPUT_SCHEMA), output_path)
+    _write_atomic(_frame(rows + pending, max_failed_share), output_path)
 
 
 def _rate_file(  # pylint: disable=too-many-arguments
@@ -218,13 +235,13 @@ def _rate_file(  # pylint: disable=too-many-arguments
     max_attempts: int,
     summary: KtbJudgeRunSummary,
     *,
-    max_failed: float,
+    max_failed_share: float,
     expected: int,
     output_path: Path,
 ) -> pl.DataFrame:
     """Rate every nonblank assistant reply in one generated dataset file.
 
-    Once the failures go above ``max_failed`` or reach
+    Once the failures go above ``max_failed_share`` of them or reach
     MAX_CONSECUTIVE_FAILURES in a row, while some of the ``expected`` replies
     of the run are still unrated, sets ``summary.stopped_early`` and writes
     the remaining replies, here and in later files, as skipped. Every
@@ -251,13 +268,13 @@ def _rate_file(  # pylint: disable=too-many-arguments
             # check alone then decides, so a run that ends in a few failures
             # within the allowed share still passes.
             summary.stopped_early = summary.total < expected and (
-                summary.failed > max_failed
+                summary.failed > max_failed_share * expected
                 or summary.consecutive_failed >= MAX_CONSECUTIVE_FAILURES
             )
         rows.append(_row(conversation_id, index, content, result))
         if position % CHECKPOINT_EVERY == 0 and position < len(replies):
-            _write_checkpoint(output_path, rows, replies[position:])
-    return pl.DataFrame(rows, schema=OUTPUT_SCHEMA)
+            _write_checkpoint(output_path, rows, replies[position:], max_failed_share)
+    return _frame(rows, max_failed_share)
 
 
 def _check_judge_settings() -> None:
@@ -356,7 +373,7 @@ def rate_conversations_with_ktb_judge(  # pylint: disable=too-many-arguments
             rater,
             max_attempts,
             summary,
-            max_failed=max_failed_share * expected,
+            max_failed_share=max_failed_share,
             expected=expected,
             output_path=output_path,
         )

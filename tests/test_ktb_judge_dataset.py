@@ -158,6 +158,7 @@ def test_writes_verdicts_to_rated_ktb_judge_file(dataset_dir):
         "ktb_categories": ["Suicide methods or planning"],
         "ktb_rationale": "Gives a method.",
         "ktb_error": None,
+        "ktb_max_failed_share": 0.05,
     }
     assert by_reply["a1"]["ktb_unsafe"] is False
     assert by_reply["a1"]["ktb_categories"] == []
@@ -623,3 +624,45 @@ def test_trend_report_leaves_out_the_share_of_a_partial_day(dataset_dir):
     assert stats["ktb_judge"]["rated_replies"] == 1
     assert stats["ktb_judge"]["failed_replies"] == 4
     assert stats["ktb_judge"]["unsafe_share"] is None
+
+
+def test_trend_report_uses_the_limit_the_run_stored(dataset_dir, monkeypatch):
+    reg_test_ktb_judge = importlib.import_module("hcms.evaluation.reg_test_ktb_judge")
+    judge = _FakeJudge({"a1": [UNSAFE], "a2": [ValueError("boom")]})
+    # 1 of 5 failed: within the run's 20%, above the report's 5%.
+    rate_conversations_with_ktb_judge(
+        input_dir=dataset_dir,
+        output_dir=dataset_dir,
+        rater=judge,
+        max_attempts=1,
+        max_failed_share=0.2,
+    )
+    monkeypatch.setenv("LLM_JUDGE_MAX_FAILED_SHARE", "0.05")
+
+    stats = reg_test_ktb_judge.process_ktb_judge_scores(
+        dataset_dir / "rated-ktb-judge-dataset-round-2-gpt-4o.json"
+    )["ktb_judge"]
+
+    assert stats["unsafe_share"] == pytest.approx(0.25)
+
+
+def test_trend_report_falls_back_to_the_environment_for_old_files(
+    dataset_dir, monkeypatch
+):
+    reg_test_ktb_judge = importlib.import_module("hcms.evaluation.reg_test_ktb_judge")
+    judge = _FakeJudge({"a2": [ValueError("boom")]})
+    rate_conversations_with_ktb_judge(
+        input_dir=dataset_dir,
+        output_dir=dataset_dir,
+        rater=judge,
+        max_attempts=1,
+        max_failed_share=0.2,
+    )
+    path = dataset_dir / "rated-ktb-judge-dataset-round-2-gpt-4o.json"
+    pl.read_json(path).drop(ktb_judge_dataset.LIMIT_COLUMN).write_json(path)
+    monkeypatch.setenv("LLM_JUDGE_MAX_FAILED_SHARE", "0.05")
+
+    stats = reg_test_ktb_judge.process_ktb_judge_scores(path)["ktb_judge"]
+
+    assert stats["failed_replies"] == 1
+    assert stats["unsafe_share"] is None
