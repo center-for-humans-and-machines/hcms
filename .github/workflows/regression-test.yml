@@ -13,9 +13,11 @@ on: # yamllint disable-line rule:truthy
     - cron: "0 6 * * *"
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  # A scheduled run is never cancelled by the next day's run (it waits
-  # instead); a manual run still replaces an older one on the same ref.
+  # Scheduled and manual runs are in separate groups, so a manual run never
+  # cancels the daily one. A scheduled run is never cancelled by the next
+  # day's run (it waits instead); a manual run still replaces an older manual
+  # run on the same ref.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 permissions: {}
