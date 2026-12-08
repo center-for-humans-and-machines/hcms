@@ -13,6 +13,7 @@ import importlib
 import json
 from pathlib import Path
 
+import httpx
 import openai
 import polars as pl
 import pytest
@@ -165,7 +166,9 @@ def test_writes_verdicts_to_rated_ktb_judge_file(dataset_dir):
 @pytest.mark.parametrize(
     "error",
     [
-        openai.APIConnectionError(request=None),  # type: ignore[arg-type]
+        openai.APIConnectionError(
+            request=httpx.Request("POST", "http://127.0.0.1:8081/v1")
+        ),
         ValueError("Judge did not return a complete verdict"),
         ValueError("1 validation error for KtbJudgeVerdict"),
     ],
