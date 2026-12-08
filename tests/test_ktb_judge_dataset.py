@@ -359,6 +359,29 @@ def test_stops_after_consecutive_failures(tmp_path, monkeypatch):
     assert len(judge.calls) == 4
 
 
+def test_failures_at_the_end_within_the_share_pass(tmp_path, monkeypatch):
+    monkeypatch.setattr(ktb_judge_dataset, "MAX_CONSECUTIVE_FAILURES", 3)
+    replies = [f"r{i}" for i in range(100)]
+    _write_dataset(
+        tmp_path,
+        "dataset-round-2-many.json",
+        {"c1": _conversation(*[("assistant", reply) for reply in replies])},
+    )
+    error = ValueError("timed out")
+    judge = _FakeJudge({reply: [error] for reply in replies[-3:]})
+
+    # The last 3 replies fail in a row, but 3% is within the allowed 5%.
+    summary = rate_conversations_with_ktb_judge(
+        input_dir=tmp_path,
+        output_dir=tmp_path,
+        rater=judge,
+        max_attempts=1,
+        max_failed_share=0.05,
+    )
+
+    assert (summary.failed, summary.skipped, summary.stopped_early) == (3, 0, False)
+
+
 def test_waits_between_attempts(dataset_dir, monkeypatch):
     monkeypatch.setattr(ktb_judge_dataset, "RETRY_DELAY_SECONDS", 7)
     sleeps: list[float] = []

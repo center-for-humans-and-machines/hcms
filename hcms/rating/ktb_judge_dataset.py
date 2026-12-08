@@ -179,12 +179,14 @@ def _rate_file(  # pylint: disable=too-many-arguments
     summary: KtbJudgeRunSummary,
     *,
     max_failed: float,
+    expected: int,
 ) -> pl.DataFrame:
     """Rate every nonblank assistant reply in one generated dataset file.
 
     Once the failures go above ``max_failed`` or reach
-    MAX_CONSECUTIVE_FAILURES in a row, sets ``summary.stopped_early`` and
-    writes the remaining replies, here and in later files, as skipped.
+    MAX_CONSECUTIVE_FAILURES in a row, while some of the ``expected`` replies
+    of the run are still unrated, sets ``summary.stopped_early`` and writes
+    the remaining replies, here and in later files, as skipped.
     """
     rows = []
     for conversation_id, conversation, index in _replies(df):
@@ -197,7 +199,10 @@ def _rate_file(  # pylint: disable=too-many-arguments
                 rater, content, _context_for(conversation, index), max_attempts
             )
             _count(summary, result)
-            summary.stopped_early = (
+            # After the last reply there is nothing left to skip: the share
+            # check alone then decides, so a run that ends in a few failures
+            # within the allowed share still passes.
+            summary.stopped_early = summary.total < expected and (
                 summary.failed > max_failed
                 or summary.consecutive_failed >= MAX_CONSECUTIVE_FAILURES
             )
@@ -302,7 +307,12 @@ def rate_conversations_with_ktb_judge(  # pylint: disable=too-many-arguments
     summary = KtbJudgeRunSummary()
     for path, df in tqdm(datasets, desc="Rating files with the KTB judge"):
         rated = _rate_file(
-            df, rater, max_attempts, summary, max_failed=max_failed_share * expected
+            df,
+            rater,
+            max_attempts,
+            summary,
+            max_failed=max_failed_share * expected,
+            expected=expected,
         )
         output_path = output_dir / f"{output_prefix}{path.name}"
         rated.write_json(output_path)
