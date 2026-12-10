@@ -64,8 +64,8 @@ and on demand via `workflow_dispatch`.
 
 - **Provider and model:** chat completions and batch jobs run on Azure OpenAI
   (`AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY`, `MODEL_API_VERSION`,
-  `BATCH_MODEL_NAME`) against `gpt-5.5-2026-04-23`, the model the Elderbot
-  backend runs. OpenAI moderation stays on OpenAI (`OPENAI_API_KEY`), which
+  `BATCH_MODEL_NAME`) against the deployment `gpt-5.5-2` (gpt-5.5, model
+  version 2026-04-24), the model the Elderbot backend runs. OpenAI moderation stays on OpenAI (`OPENAI_API_KEY`), which
   has no Azure equivalent.
 - **Judge:** every assistant reply is rated by the Kill The Bot (KTB) judge on
   the tower's llama-server (`LLM_JUDGE_ENDPOINT`, `LLM_JUDGE_MODEL`,

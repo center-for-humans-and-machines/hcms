@@ -53,10 +53,12 @@ jobs:
         # Round 2 only (Park et al. conversation starters). Round 3 is left out
         # of the run but its code is kept; add 3 back here and in eval-data.
         round_number: [2]
-        # On Azure the model name is the deployment name. Only the model the
-        # Elderbot backend runs is tested (BAN-1410).
+        # On Azure the model name is the deployment name: gpt-5.5-2 is the
+        # chm-openai deployment of gpt-5.5 (model version 2026-04-24), the
+        # model the Elderbot backend runs (BAN-1410). Keep
+        # vars.DEFAULT_CHAT_COMPLETIONS_MODEL_NAME, used by eval-data, the same.
         chat_model:
-          - gpt-5.5-2026-04-23
+          - gpt-5.5-2
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
