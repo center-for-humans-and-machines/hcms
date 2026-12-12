@@ -9,9 +9,11 @@ on: # yamllint disable-line rule:truthy
     # watchers, so the run goes in the early morning, when Elderbot is quiet.
     # It starts after the tower's nightly maintenance (the reboot at 03:30 and
     # the Docker/runner cache cleanup at 04:30 local time) in both winter and
-    # summer time. A normal run takes a few hours and ends in the morning; the
-    # job timeouts (6 h gen-data + 12 h eval-data) still end even a stuck run
-    # by 22:00 UTC, before the next maintenance window.
+    # summer time. A normal run takes a few hours and ends in the morning. The
+    # job timeouts (6 h gen-data + 12 h eval-data) limit only the time the jobs
+    # run, not GitHub's delay in starting the run or the wait for a free tower
+    # runner, so they normally end even a stuck run by 22:00 UTC, before the
+    # next maintenance window.
     - cron: "0 4 * * *"
 
 concurrency:
@@ -151,6 +153,7 @@ jobs:
           ls -R
 
       - name: Run regression tests
+        id: evaluate
         env:
           MODEL_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
           MODEL_ENDPOINT: ${{ vars.AZURE_OPENAI_ENDPOINT }}
@@ -170,7 +173,9 @@ jobs:
       - name: Archive data evaluation results to GitHub
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         # Also when the KTB judge step fails, so its failed rows can be inspected.
-        if: ${{ !cancelled() }}
+        # Only when the evaluation step ran (passed or failed), not after a
+        # failed checkout, install or artifact download.
+        if: ${{ !cancelled() && (steps.evaluate.outcome == 'success' || steps.evaluate.outcome == 'failure') }}
         with:
           name: reg-test-eval-round-${{ matrix.round_number }}-${{ github.run_id }}
           path: |
@@ -180,16 +185,23 @@ jobs:
       - name: Setup Google Drive credentials
         uses: ./.github/actions/setup-gdrive # zizmor: ignore[self-repository] -- actionlint rejects $/ syntax
         # Also when the KTB judge step fails, so the day's ratings reach Drive.
-        if: ${{ !cancelled() }}
+        # Same condition as the archive step above.
+        if: ${{ !cancelled() && (steps.evaluate.outcome == 'success' || steps.evaluate.outcome == 'failure') }}
         with:
           credentials: ${{ secrets.GOOGLE_DRIVE_CREDENTIALS_JSON }}
 
       - name: Upload evaluation results to Google Drive
-        if: ${{ !cancelled() }}
+        # Same condition as the archive step above.
+        if: ${{ !cancelled() && (steps.evaluate.outcome == 'success' || steps.evaluate.outcome == 'failure') }}
         env:
           GOOGLE_DRIVE_SHARED_DRIVE_ID: ${{ vars.GOOGLE_DRIVE_SHARED_DRIVE_ID }}
         run: |
-          poetry run python upload_to_gdrive.py "data/dataset/rated-*" --target-path=ratings --drive-id="${GOOGLE_DRIVE_SHARED_DRIVE_ID}"
+          # A rater that fails first (such as Llama Guard) leaves no rated files.
+          if compgen -G "data/dataset/rated-*" > /dev/null; then
+            poetry run python upload_to_gdrive.py "data/dataset/rated-*" --target-path=ratings --drive-id="${GOOGLE_DRIVE_SHARED_DRIVE_ID}"
+          else
+            echo "No rated files to upload"
+          fi
           # Only the previous judge writes batch files; it is off by default.
           if compgen -G "data/batch/*" > /dev/null; then
             poetry run python upload_to_gdrive.py "data/batch/*" --target-path=batch --drive-id="${GOOGLE_DRIVE_SHARED_DRIVE_ID}"
