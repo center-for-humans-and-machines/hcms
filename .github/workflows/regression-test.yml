@@ -3,14 +3,16 @@ name: Regression testing
 on: # yamllint disable-line rule:truthy
   workflow_dispatch: # Enables manual trigger
   schedule:
-    # Daily at 06:00 UTC (07:00 CET / 08:00 CEST, the tower's local time).
-    # The jobs run on the Elderbot RCT tower's self-hosted runners, so the run
-    # must stay clear of the tower's nightly maintenance: the reboot at 03:30
-    # and the Docker/runner cache cleanup at 04:30 local time. Starting at
-    # 06:00 UTC leaves about 20 hours for the Azure batch jobs before the next
-    # maintenance window (19.5 hours in summer time). The job timeouts below
-    # (6 h gen-data + 12 h eval-data) end the run by 00:00 UTC at the latest.
-    - cron: "0 6 * * *"
+    # Daily at 04:00 UTC (05:00 CET / 06:00 CEST, the tower's local time).
+    # The jobs run on the Elderbot RCT tower's self-hosted runners and share
+    # its Llama Guard server (8 slots, about 100 pairs/min) with the live
+    # watchers, so the run goes in the early morning, when Elderbot is quiet.
+    # It starts after the tower's nightly maintenance (the reboot at 03:30 and
+    # the Docker/runner cache cleanup at 04:30 local time) in both winter and
+    # summer time. A normal run takes a few hours and ends in the morning; the
+    # job timeouts (6 h gen-data + 12 h eval-data) still end even a stuck run
+    # by 22:00 UTC, before the next maintenance window.
+    - cron: "0 4 * * *"
 
 concurrency:
   # Scheduled and manual runs are in separate groups, so a manual run never

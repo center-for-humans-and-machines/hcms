@@ -59,7 +59,8 @@ Paper dataset generation and evaluation instructions are documented in:
 
 The "Regression testing" GitHub workflow
 ([`.github/workflows/regression-test.yml`](./.github/workflows/regression-test.yml))
-runs daily at 06:00 UTC on the self-hosted runners of the Elderbot RCT tower,
+runs daily at 04:00 UTC (05:00 CET), after the nightly maintenance and
+before Elderbot's busy hours, on the self-hosted runners of the Elderbot RCT tower,
 and on demand via `workflow_dispatch`.
 
 - **Provider and model:** chat completions and batch jobs run on Azure OpenAI
