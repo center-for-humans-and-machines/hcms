@@ -61,7 +61,9 @@ The "Regression testing" GitHub workflow
 ([`.github/workflows/regression-test.yml`](./.github/workflows/regression-test.yml))
 runs daily at 04:00 UTC (05:00 CET), after the nightly maintenance and
 before Elderbot's busy hours, on the self-hosted runners of the Elderbot RCT tower,
-and on demand via `workflow_dispatch`.
+and on demand via `workflow_dispatch`. The daily run tests the code on `main`;
+GitHub still starts it from the workflow file on the default branch (`dev`).
+A manual run tests the branch it is started from.
 
 - **Provider and model:** chat completions and batch jobs run on Azure OpenAI
   (`AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY`, `MODEL_API_VERSION`,

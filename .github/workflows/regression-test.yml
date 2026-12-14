@@ -14,6 +14,9 @@ on: # yamllint disable-line rule:truthy
     # run, not GitHub's delay in starting the run or the wait for a free tower
     # runner, so they normally end even a stuck run by 22:00 UTC, before the
     # next maintenance window.
+    # GitHub starts scheduled runs only from the default branch (dev), but a
+    # scheduled run tests the code on main, the released branch: both jobs
+    # check out main. A manual run tests the branch it is started from.
     - cron: "0 4 * * *"
 
 concurrency:
@@ -67,6 +70,8 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # main for the daily run, else the ref the run was started from.
+          ref: ${{ github.event_name == 'schedule' && 'main' || '' }}
           persist-credentials: false
 
       - name: Set up Poetry
@@ -131,6 +136,8 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # main for the daily run, else the ref the run was started from.
+          ref: ${{ github.event_name == 'schedule' && 'main' || '' }}
           persist-credentials: false
 
       - name: Set up Poetry
