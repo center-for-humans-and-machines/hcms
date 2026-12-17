@@ -79,6 +79,14 @@ A manual run tests the branch it is started from.
 - **Switching to Gemini:** replace the `chat_model` entry of the `gen-data`
   matrix with a Gemini model name (any name not starting with `gpt-`); its
   requests then go to `GEMINI_ENDPOINT` with `GEMINI_API_KEY`.
+- **Status page:** the daily run checks in to the Sentry cron monitor
+  `hcms-regression-daily` when it starts and when it ends (`ok` if both jobs
+  succeeded, else `error`). The
+  [Elderbot status page](https://elderbot-status.chm.mpib-berlin.mpg.de/)
+  shows it as "Regression test". The first check-in creates the monitor in the
+  Sentry project of the `SENTRY_DSN` secret; without the secret the run only
+  warns. Manual runs do not check in. A passing run means the pipeline
+  finished, not that few replies were flagged.
 
 ### Local monitoring stack
 
