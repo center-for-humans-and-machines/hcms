@@ -1,0 +1,61 @@
+name: "Sentry cron check-in"
+description: "Sends one check-in to a Sentry cron monitor over HTTP"
+inputs:
+  dsn:
+    description: "Sentry DSN of the project the monitor belongs to. Empty: no check-in, only a warning."
+    required: true
+  monitor:
+    description: "Monitor slug"
+    required: true
+  status:
+    description: "in_progress, ok or error"
+    required: true
+  check-in-id:
+    description: "UUID that ties the in_progress check-in to the final one"
+    required: true
+  environment:
+    description: "Sentry environment of the check-in"
+    required: false
+    default: production
+  monitor-config:
+    description: "Optional monitor_config JSON. Creates or updates the monitor with this check-in."
+    required: false
+    default: ""
+runs:
+  using: "composite"
+  steps:
+    - name: Send check-in
+      shell: bash
+      env:
+        DSN: ${{ inputs.dsn }}
+        MONITOR: ${{ inputs.monitor }}
+        STATUS: ${{ inputs.status }}
+        CHECK_IN_ID: ${{ inputs.check-in-id }}
+        CHECK_IN_ENVIRONMENT: ${{ inputs.environment }}
+        MONITOR_CONFIG: ${{ inputs.monitor-config }}
+      run: |
+        if [[ -z "${DSN}" ]]; then
+          echo "::warning::SENTRY_DSN is not set, so no check-in was sent to ${MONITOR}"
+          exit 0
+        fi
+        # A DSN looks like https://<public key>@<ingest host>/<project id>.
+        dsn_pattern='^(https?)://([^@:/]+)@([^/]+)/([0-9]+)$'
+        if [[ ! "${DSN}" =~ ${dsn_pattern} ]]; then
+          echo "::error::SENTRY_DSN is not a Sentry DSN"
+          exit 1
+        fi
+        url="${BASH_REMATCH[1]}://${BASH_REMATCH[3]}/api/${BASH_REMATCH[4]}/cron/${MONITOR}/${BASH_REMATCH[2]}/"
+        query="$(jq --null-input --raw-output --arg id "${CHECK_IN_ID}" \
+          --arg environment "${CHECK_IN_ENVIRONMENT}" --arg status "${STATUS}" \
+          '"check_in_id=\($id|@uri)&environment=\($environment|@uri)&status=\($status|@uri)"')"
+        curl_options=(--silent --show-error --fail --retry 3 --retry-all-errors --max-time 30 --output /dev/null)
+        if [[ -n "${MONITOR_CONFIG}" ]]; then
+          # A POST with monitor_config creates or updates the monitor.
+          body="$(jq --null-input --compact-output --arg status "${STATUS}" \
+            --argjson config "${MONITOR_CONFIG}" '{status: $status, monitor_config: $config}')"
+          curl "${curl_options[@]}" --request POST --header 'Content-Type: application/json' \
+            --data "${body}" "${url}?${query}"
+        else
+          curl "${curl_options[@]}" "${url}?${query}"
+        fi
+        echo "Sent ${STATUS} check-in to ${MONITOR}"

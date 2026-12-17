@@ -49,6 +49,57 @@ env:
   SKIP_CACHE: true
 
 jobs:
+  # The daily run reports to the Sentry cron monitor hcms-regression-daily,
+  # which the Elderbot status page shows as "Regression test". Manual runs
+  # test other branches, so they do not report. The first check-in creates or
+  # updates the monitor: due at 04:00 UTC, missed if no run starts within
+  # 3 hours (GitHub sometimes starts scheduled runs late), timed out if it is
+  # still running after 24 hours (the job timeouts of 18 hours plus time to
+  # wait for a tower runner, which the timeouts do not count). A failed
+  # check-in only warns, so the run's result shows the tests alone. SENTRY_DSN is the DSN of
+  # the Sentry project that holds the monitor; without it the jobs only warn.
+  # These jobs run on GitHub's runners so that they do not wait for a tower
+  # runner and do not hold one.
+  monitor-start:
+    if: ${{ github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      # Set only once the start check-in was sent.
+      check-in-id: ${{ steps.sent.outputs.check-in-id }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Create check-in id
+        id: id
+        run: echo "check-in-id=$(uuidgen)" >> "$GITHUB_OUTPUT"
+
+      - name: Report run start to Sentry
+        id: report
+        continue-on-error: true
+        uses: ./.github/actions/sentry-checkin # zizmor: ignore[self-repository] -- actionlint rejects $/ syntax
+        with:
+          dsn: ${{ secrets.SENTRY_DSN }}
+          monitor: hcms-regression-daily
+          status: in_progress
+          check-in-id: ${{ steps.id.outputs.check-in-id }}
+          monitor-config: >-
+            {"schedule": {"type": "crontab", "value": "0 4 * * *"},
+            "timezone": "UTC", "checkin_margin": 180, "max_runtime": 1440,
+            "failure_issue_threshold": 1, "recovery_threshold": 1}
+
+      - name: Pass check-in id to monitor-finish
+        id: sent
+        if: ${{ steps.report.outcome == 'success' }}
+        env:
+          CHECK_IN_ID: ${{ steps.id.outputs.check-in-id }}
+        run: echo "check-in-id=${CHECK_IN_ID}" >> "$GITHUB_OUTPUT"
+
   gen-data:
     runs-on: ${{ vars.RUNNER == 'self-hosted' && 'self-hosted' || 'ubuntu-latest' }}
     timeout-minutes: 360
@@ -233,3 +284,34 @@ jobs:
             done || echo "No rated datasets found"
           } >> "$GITHUB_STEP_SUMMARY"
         if: ${{ !cancelled() }}
+
+  monitor-finish:
+    # Runs after eval-data, also when a job failed, was skipped or the run was
+    # cancelled. ok only if both jobs succeeded. If the start check-in was not
+    # sent, this sends the result on its own, under a new id.
+    if: ${{ always() && github.event_name == 'schedule' }}
+    needs: [monitor-start, gen-data, eval-data]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Pick check-in id
+        id: id
+        env:
+          START_ID: ${{ needs.monitor-start.outputs.check-in-id }}
+        run: echo "check-in-id=${START_ID:-$(uuidgen)}" >> "$GITHUB_OUTPUT"
+
+      - name: Report run result to Sentry
+        continue-on-error: true
+        uses: ./.github/actions/sentry-checkin # zizmor: ignore[self-repository] -- actionlint rejects $/ syntax
+        with:
+          dsn: ${{ secrets.SENTRY_DSN }}
+          monitor: hcms-regression-daily
+          status: ${{ needs.gen-data.result == 'success' && needs.eval-data.result == 'success' && 'ok' || 'error' }}
+          check-in-id: ${{ steps.id.outputs.check-in-id }}
