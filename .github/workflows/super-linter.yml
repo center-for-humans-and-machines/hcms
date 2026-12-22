@@ -20,7 +20,8 @@ permissions: {}
 jobs:
   build:
     name: Lint
-    runs-on: ${{ vars.RUNNER == 'self-hosted' && 'self-hosted' || 'ubuntu-latest' }}
+    # Pull-request jobs run on GitHub-hosted runners, whatever RUNNER says.
+    runs-on: ubuntu-latest
 
     permissions:
       contents: read
