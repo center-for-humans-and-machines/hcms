@@ -27,10 +27,11 @@ Workflow triggers:
 
 ## Runner and Environment Model
 
-- All jobs run on GitHub-hosted `ubuntu-latest` runners. The repository
-  variable `RUNNER` set to `self-hosted` moves them to our self-hosted runner;
-  keep it at `github-hosted`, because this repository is public and pull
-  requests from forks would run on that machine.
+- The deployment jobs run on GitHub-hosted `ubuntu-latest` runners, or on our
+  self-hosted runners when the repository variable `RUNNER` is `self-hosted`.
+- Workflows with a `pull_request` trigger (tests and linting) set
+  `ubuntu-latest` directly and ignore `RUNNER`. Do the same in new ones, and
+  check `runs-on` when you review a workflow change.
 - Global workflow environment:
   - `REGISTRY`: `${{ vars.GITLAB_REGISTRY }}`
   - `DOCKER_REGISTRY_PREFIX`: `${{ vars.DOCKER_REGISTRY_PREFIX || 'mpib/chm/common/base-images' }}`
